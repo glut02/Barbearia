@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Barbearia — Gestão Semanal</title>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { background: #080808; font-family: 'Courier New', Courier, monospace; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+        const STORAGE_KEY = "barbearia-v3";
+
+        const SCALE = [
+            { min: 0,     max: 14999.99, rate: 0.38, label: "38%" },
+            { min: 15000, max: 19999.99, rate: 0.40, label: "40%" },
+            { min: 20000, max: 24999.99, rate: 0.42, label: "42%" },
+            { min: 25000, max: Infinity, rate: 0.44, label: "44%" },
+        ];
+        const TIERS = [15000, 20000, 25000];
+
+        function getRate(gross) {
+            return SCALE.find(t => gross >= t.min && gross <= t.max)?.rate ?? 0.38;
+        }
+        function getTierLabel(gross) {
+            return SCALE.find(t => gross >= t.min && gross <= t.max)?.label ?? "38%";
+        }
+        function getNextTier(gross) {
+            return TIERS.find(t => t > gross) ?? null;
+        }
+
+        function fmt(val) {
+            return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(val || 0);
+        }
+        function pct(r) { return (r * 100).toFixed(0) + "%"; }
+        const n = (v) => parseFloat(v) || 0;
+
+        const emptyMonthly = {
+            gabriel: { grossAccum: 0, paidAccum: 0, reserveAccum: 0, carlosAccum: 0 },
+            richard: { grossAccum: 0, paidAccum: 0, reserveAccum: 0 },
+            toalhasAccum: 0,
+            weeks: [],
+        };
+
+        function Barbearia() {
+            const [tab, setTab] = useState("semana");
+            const [saved, setSaved] = useState(false);
+            const [monthly, setMonthly] = useState(emptyMonthly);
+            const [w, setW] = useState({
+                label: "",
+                otavio:  { servicos: "", produtos: "" },
+                gabriel: { servicos: "", produtos: "" },
+                richard: { servicos: "", produtos: "" },
+                mei: "", das: "", vendaProdutos: "",
+            });
+
+            useEffect(() => {
+                const stored = localStorage.getItem(STORAGE_KEY);
+                if (stored) {
+                    try {
+                        setMonthly(JSON.parse(stored));
+                    } catch (e) {
+                        console.error("Erro ao carregar dados", e);
+                    }
+                }
+            }, []);
+
+            const upd = (person, field, val) => {
+                setSaved(false);
+                if (person === "g") setW(p => ({ ...p, [field]: val }));
+                else setW(p => ({ ...p, [person]: { ...p[person], [field]: val } }));
+            };
+
+            const oSrv = n(w.otavio.servicos),   oPrd = n(w.otavio.produtos);
+            const gSrv = n(w.gabriel.servicos),  gPrd = n(w.gabriel.produtos);
+            const rSrv = n(w.richard.servicos),  rPrd = n(w.richard.produtos);
+            const mei  = n(w.mei), das = n(w.das), vPrd = n(w.vendaProdutos);
+
+            const oComm   = oSrv * 0.44 - oPrd;
+            const gComm38 = gSrv * 0.38 - gPrd;
+            const rComm38 = rSrv * 0.38 - rPrd;
+
+            const gRes6 = gSrv * 0.06;
+            const rRes6 = rSrv * 0.06;
+            const conta44Semana = gRes6 + rRes6;
+
+            const toalhasSemana = oPrd + gPrd + rPrd;
+
+            const totalSrv  = oSrv + gSrv + rSrv;
+            const imp6      = totalSrv * 0.06;
+            const impostos  = imp6 + mei + das;
+
+            const gabrielCarlos = gSrv * 0.56;
+
+            const gGross     = monthly.gabriel.grossAccum;
+            const rGross     = monthly.richard.grossAccum;
+            const gFinalRate = getRate(gGross);
+            const rFinalRate = getRate(rGross);
+            const gBonus     = (gFinalRate - 0.38) * gGross;
+            const rBonus     = (rFinalRate - 0.38) * rGross;
+            const gPaid      = monthly.gabriel.paidAccum;
+            const gTopUp     = Math.max(0, 3500 - gPaid);
+            const conta44Acum = monthly.gabriel.reserveAccum + monthly.richard.reserveAccum;
+            const toalhasAcum = monthly.toalhasAccum ?? 0;
+            const carlosAcum  = monthly.gabriel.carlosAccum ?? 0;
+
+            const exportXLSX = () => {
+                const wb = XLSX.utils.book_new();
+
+                const weeksHeader = [
+                    "Semana", "Data", "Ot Comissão", "Gab Comissão", "Rich Comissão",
+                    "Impostos", "Toalhas", "44% Reserva", "Gabriel Carlos", "Venda Produtos"
+                ];
+                const weeksRows = (monthly.weeks ?? []).map(wk => [
+                    wk.label, wk.date,
+                    wk.oComm ?? 0, wk.gComm38 ?? 0, wk.rComm38 ?? 0,
+                    wk.impostos ?? 0, wk.toalhasSemana ?? 0,
+                    wk.conta44Semana ?? 0, wk.gabrielCarlos ?? 0, wk.vPrd ?? 0
+                ]);
+                const ws1 = XLSX.utils.aoa_to_sheet([weeksHeader, ...weeksRows]);
+                ws1["!cols"] = [22,12,16,16,16,14,14,16,18,16].map(w => ({ wch: w }));
+                XLSX.utils.book_append_sheet(wb, ws1, "Semanas");
+
+                const gHeader = [
+                    "Semana", "Data", "Bruto Srv Semana", "Bruto Acum",
+                    "Faixa Ativa", "% Comissão", "Comissão Paga (38%)",
+                    "Próxima Faixa", "Falta p/ Próxima", "Bônus Acumulado"
+                ];
+                let gAccum = 0;
+                const gRows = (monthly.weeks ?? []).map(wk => {
+                    const srvW = wk.gBruto ?? 0;
+                    gAccum += srvW;
+                    const rate = getRate(gAccum);
+                    const next = getNextTier(gAccum);
+                    const falta = next ? Math.max(0, next - gAccum) : 0;
+                    const bonus = (rate - 0.38) * gAccum;
+                    return [
+                        wk.label, wk.date, srvW, gAccum,
+                        getTierLabel(gAccum), pct(rate), wk.gComm38 ?? 0,
+                        next ? fmt(next) : "Meta máx. atingida", falta > 0 ? falta : "✓",
+                        bonus
+                    ];
+                });
+                const ws2 = XLSX.utils.aoa_to_sheet([gHeader, ...gRows]);
+                ws2["!cols"] = [22,12,18,16,12,12,18,20,18,18].map(w => ({ wch: w }));
+                XLSX.utils.sheet_add_aoa(ws2, [
+                    [],
+                    ["FECHAMENTO GABRIEL"],
+                    ["Bruto Acumulado", monthly.gabriel.grossAccum],
+                    ["Faixa Final", getTierLabel(gGross)],
+                    ["Comissão Final (%)", pct(gFinalRate)],
+                    ["Já Pago (38%)", monthly.gabriel.paidAccum],
+                    ["Bônus a Pagar", gBonus],
+                    ["Complemento Mín. R$3.500", gTopUp > 0 ? gTopUp : "Atingido"],
+                ], { origin: -1 });
+                XLSX.utils.book_append_sheet(wb, ws2, "Performance Gabriel");
+
+                const rHeader = [
+                    "Semana", "Data", "Bruto Srv Semana", "Bruto Acum",
+                    "Faixa Ativa", "% Comissão", "Comissão Paga (38%)",
+                    "Próxima Faixa", "Falta p/ Próxima", "Bônus Acumulado"
+                ];
+                let rAccum = 0;
+                const rRows = (monthly.weeks ?? []).map(wk => {
+                    const srvW = wk.rBruto ?? 0;
+                    rAccum += srvW;
+                    const rate = getRate(rAccum);
+                    const next = getNextTier(rAccum);
+                    const falta = next ? Math.max(0, next - rAccum) : 0;
+                    const bonus = (rate - 0.38) * rAccum;
+                    return [
+                        wk.label, wk.date, srvW, rAccum,
+                        getTierLabel(rAccum), pct(rate), wk.rComm38 ?? 0,
+                        next ? fmt(next) : "Meta máx. atingida", falta > 0 ? falta : "✓",
+                        bonus
+                    ];
+                });
+                const ws3 = XLSX.utils.aoa_to_sheet([rHeader, ...rRows]);
+                ws3["!cols"] = [22,12,18,16,12,12,18,20,18,18].map(w => ({ wch: w }));
+                XLSX.utils.sheet_add_aoa(ws3, [
+                    [],
+                    ["FECHAMENTO RICHARD"],
+                    ["Bruto Acumulado", monthly.richard.grossAccum],
+                    ["Faixa Final", getTierLabel(rGross)],
+                    ["Comissão Final (%)", pct(rFinalRate)],
+                    ["Já Pago (38%)", monthly.richard.paidAccum],
+                    ["Bônus a Pagar", rBonus],
+                ], { origin: -1 });
+                XLSX.utils.book_append_sheet(wb, ws3, "Performance Richard");
+
+                const escadaData = [
+                    ["ESCADA DE COMISSÃO — REFERÊNCIA"],
+                    [],
+                    ["Faixa", "Bruto Mín.", "Bruto Máx.", "% Comissão", "Diferença vs 38%"],
+                    ["Faixa 1", 0,     14999.99, "38%", "—"],
+                    ["Faixa 2", 15000, 19999.99, "40%", "+2%"],
+                    ["Faixa 3", 20000, 24999.99, "42%", "+4%"],
+                    ["Faixa 4", 25000, "∞",       "44%", "+6%"],
+                    [],
+                    ["STATUS ATUAL DO MÊS"],
+                    ["", "Bruto Acum.", "Faixa Atual", "Próxima Faixa", "Falta", "Bônus Projetado"],
+                    ["Gabriel", gGross, getTierLabel(gGross), getNextTier(gGross) ? fmt(getNextTier(gGross)) : "Máx.", getNextTier(gGross) ? Math.max(0, getNextTier(gGross) - gGross) : 0, gBonus],
+                    ["Richard", rGross, getTierLabel(rGross), getNextTier(rGross) ? fmt(getNextTier(rGross)) : "Máx.", getNextTier(rGross) ? Math.max(0, getNextTier(rGross) - rGross) : 0, rBonus],
+                    [],
+                    ["CONTAS ACUMULADAS DO MÊS"],
+                    ["Conta 44%", conta44Acum],
+                    ["Toalhas", toalhasAcum],
+                    ["Gabriel Carlos", carlosAcum],
+                    ["Total Bônus", gBonus + rBonus],
+                    ["Saldo 44% após bônus", conta44Acum - (gBonus + rBonus)],
+                ];
+                const ws4 = XLSX.utils.aoa_to_sheet(escadaData);
+                ws4["!cols"] = [22, 16, 16, 14, 16, 18].map(w => ({ wch: w }));
+                XLSX.utils.book_append_sheet(wb, ws4, "Escada");
+
+                const today = new Date().toLocaleDateString("pt-BR").replace(/\//g, "-");
+                XLSX.writeFile(wb, `barbearia-${today}.xlsx`);
+            };
+
+            const ScaleBar = ({ gross, name, color }) => {
+                const rate       = getRate(gross);
+                const nextTarget = TIERS.find(t => t > gross) ?? 25000;
+                const remaining  = Math.max(0, nextTarget - gross);
+
+                return (
+                    <div style={{ marginBottom: 18 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+                            <span style={{ color: "#9ca3af", fontSize: 12, fontWeight: 700 }}>{name}</span>
+                            <span style={{ color, fontWeight: 900, fontSize: 13 }}>{pct(rate)} — {fmt(gross)}</span>
+                        </div>
+                        <div style={{ display: "flex", gap: 2, marginBottom: 5 }}>
+                            {[
+                                { from: 0,     to: 15000, label: "38%", color: "#6b7280" },
+                                { from: 15000, to: 20000, label: "40%", color: "#f59e0b" },
+                                { from: 20000, to: 25000, label: "42%", color: "#f97316" },
+                                { from: 25000, to: Infinity, label: "44%", color: "#10b981" },
+                            ].map((seg, i) => {
+                                const active = gross >= seg.from;
+                                const partial = gross > seg.from && gross < seg.to;
+                                const fillPct = partial
+                                    ? ((gross - seg.from) / Math.min(seg.to - seg.from, 5000)) * 100
+                                    : active ? 100 : 0;
+                                const isMax = seg.to === Infinity;
+                                return (
+                                    <div key={i} style={{ flex: isMax ? 1.5 : 1 }}>
+                                        <div style={{ background: "#1c1c1c", height: 6, borderRadius: 2, overflow: "hidden", position: "relative" }}>
+                                            <div style={{ position: "absolute", left: 0, top: 0, height: "100%", width: `${Math.min(fillPct, 100)}%`, background: seg.color, borderRadius: 2, transition: "width 0.4s" }} />
+                                        </div>
+                                        <div style={{ color: active ? seg.color : "#2a2a2a", fontSize: 9, textAlign: "center", marginTop: 3, fontWeight: 700 }}>{seg.label}</div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+                        {gross < 25000 ? (
+                            <div style={{ color: "#4b5563", fontSize: 10, marginTop: 2 }}>
+                                Falta <span style={{ color, fontWeight: 700 }}>{fmt(remaining)}</span> para {pct(getRate(getNextTier(gross) ?? 25000))} (próxima faixa: {fmt(getNextTier(gross) ?? 25000)})
+                            </div>
+                        ) : (
+                            <div style={{ color: "#f59e0b", fontSize: 10, marginTop: 2 }}>✓ Meta máxima atingida — 44%</div>
+                        )}
+                    </div>
+                );
+            };
+
+            const Row = ({ label, val, color = "#e5e7eb", sub, big }) => (
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 9 }}>
+                    <div style={{ flex: 1 }}>
+                        <div style={{ color: "#9ca3af", fontSize: 11 }}>{label}</div>
+                        {sub && <div style={{ color: "#374151", fontSize: 10, marginTop: 2 }}>{sub}</div>}
+                    </div>
+                    <div style={{ color, fontSize: big ? 18 : 15, fontWeight: 800, marginLeft: 12 }}>{fmt(val)}</div>
+                </div>
+            );
+
+            const Field = ({ label, value, onChange }) => (
+                <div>
+                    <div style={{ color: "#4b5563", fontSize: 9, letterSpacing: 2, textTransform: "uppercase", marginBottom: 5 }}>{label}</div>
+                    <input
+                        type="number" inputMode="decimal" placeholder="0,00"
+                        value={value} onChange={e => onChange(e.target.value)}
+                        style={{
+                            background: "#0d0d0d", border: "1px solid #1f2937", color: "#e5e7eb",
+                            padding: "10px", fontSize: 16, fontFamily: "inherit",
+                            width: "100%", outline: "none",
+                        }}
+                    />
+                </div>
+            );
+
+            const Divider = () => <div style={{ height: 1, background: "#141414", margin: "10px 0" }} />;
+
+            const CardTitle = ({ children, color = "#4b5563" }) => (
+                <div style={{ color, fontSize: 9, letterSpacing: 2, textTransform: "uppercase", marginBottom: 14 }}>{children}</div>
+            );
+
+            const Card = ({ children, accent }) => (
+                <div style={{
+                    background: "#0f0f0f",
+                    border: `1px solid ${accent ? accent + "20" : "#1f2937"}`,
+                    borderLeft: accent ? `3px solid ${accent}` : "1px solid #1f2937",
+                    padding: 14, marginBottom: 10,
+                }}>{children}</div>
+            );
+
+            const professionals = [
+                { key: "otavio",  name: "OTÁVIO",  desc: "44% serviços − produtos",      color: "#f59e0b" },
+                { key: "gabriel", name: "GABRIEL", desc: "38% serviços − produtos",       color: "#10b981" },
+                { key: "richard", name: "RICHARD", desc: "38% serviços − produtos",       color: "#60a5fa" },
+            ];
+
+            const commMap = { otavio: oComm, gabriel: gComm38, richard: rComm38 };
+            const resMap  = { gabriel: gRes6, richard: rRes6 };
+
+            const tabs = [
+                ["semana",    "SEMANA"],
+                ["mensal",    "MENSAL"],
+                ["historico", "HISTÓRICO"],
+                ["contas",    "CONTAS"],
+            ];
+
+            const histGabriel = (() => {
+                let accum = 0;
+                return (monthly.weeks ?? []).map(wk => {
+                    const srv = wk.gBruto ?? 0;
+                    const prevAccum = accum;
+                    accum += srv;
+                    const rate = getRate(accum);
+                    const next = getNextTier(accum);
+                    return {
+                        label: wk.label, date: wk.date,
+                        srv, accum,
+                        rate, tierLabel: getTierLabel(accum),
+                        falta: next ? Math.max(0, next - accum) : 0,
+                        nextTier: next,
+                        comm: wk.gComm38 ?? 0,
+                        bonus: (rate - 0.38) * accum,
+                    };
+                });
+            })();
+
+            const histRichard = (() => {
+                let accum = 0;
+                return (monthly.weeks ?? []).map(wk => {
+                    const srv = wk.rBruto ?? 0;
+                    accum += srv;
+                    const rate = getRate(accum);
+                    const next = getNextTier(accum);
+                    return {
+                        label: wk.label, date: wk.date,
+                        srv, accum,
+                        rate, tierLabel: getTierLabel(accum),
+                        falta: next ? Math.max(0, next - accum) : 0,
+                        nextTier: next,
+                        comm: wk.rComm38 ?? 0,
+                        bonus: (rate - 0.38) * accum,
+                    };
+                });
+            })();
+
+            const saveWeek = async () => {
+                const weekLabel = w.label || `Semana ${(monthly.weeks?.length ?? 0) + 1}`;
+                const newData = {
+                    gabriel: {
+                        grossAccum:   gGross + gSrv,
+                        paidAccum:    gPaid  + gComm38,
+                        reserveAccum: monthly.gabriel.reserveAccum + gRes6,
+                        carlosAccum:  (monthly.gabriel.carlosAccum ?? 0) + gabrielCarlos,
+                    },
+                    richard: {
+                        grossAccum:   rGross + rSrv,
+                        paidAccum:    monthly.richard.paidAccum + rComm38,
+                        reserveAccum: monthly.richard.reserveAccum + rRes6,
+                    },
+                    toalhasAccum: toalhasAcum + toalhasSemana,
+                    weeks: [...(monthly.weeks ?? []), {
+                        label: weekLabel,
+                        date:  new Date().toLocaleDateString("pt-BR"),
+                        oComm, gComm38, rComm38,
+                        impostos, toalhasSemana, vPrd,
+                        conta44Semana, gabrielCarlos,
+                        gBruto: gSrv,
+                        rBruto: rSrv,
+                        oBruto: oSrv,
+                    }],
+                };
+                try {
+                    localStorage.setItem(STORAGE_KEY, JSON.stringify(newData));
+                    setMonthly(newData);
+                    setSaved(true);
+                } catch (e) { alert("Erro ao salvar: " + e.message); }
+            };
+
+            const resetMonth = async () => {
+                if (!confirm("Fechar mês e zerar acumulado?\nFaça isso apenas após pagar os bônus.")) return;
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(emptyMonthly));
+                setMonthly(emptyMonthly);
+            };
+
+            const TierBadge = ({ rate, color }) => {
+                const colors = { "38%": "#6b7280", "40%": "#f59e0b", "42%": "#f97316", "44%": "#10b981" };
+                const c = colors[rate] ?? color;
+                return (
+                    <span style={{
+                        background: c + "20", color: c, fontSize: 10, fontWeight: 900,
+                        padding: "2px 7px", border: `1px solid ${c}40`,
+                    }}>{rate}</span>
+                );
+            };
+
+            return (
+                <div style={{ background: "#080808", minHeight: "100vh", maxWidth: 480, margin: "0 auto", paddingBottom: 80, fontFamily: "'Courier New', Courier, monospace", color: "#e5e7eb" }}>
+                    {/* Header */}
+                    <div style={{ background: "#0f0f0f", borderBottom: "2px solid #f59e0b", padding: "16px 16px 14px", position: "sticky", top: 0, zIndex: 10 }}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", marginBottom: 14 }}>
+                            <div>
+                                <div style={{ color: "#f59e0b", fontSize: 9, letterSpacing: 4, marginBottom: 2 }}>GESTÃO SEMANAL</div>
+                                <div style={{ fontSize: 22, fontWeight: 900, letterSpacing: -1 }}>BARBEARIA</div>
+                            </div>
+                            <div style={{ textAlign: "right" }}>
+                                <div style={{ color: "#374151", fontSize: 10 }}>Semana {(monthly.weeks?.length ?? 0) + 1}</div>
+                                <div style={{ color: "#f59e0b", fontSize: 10 }}>Mês em aberto</div>
+                            </div>
+                        </div>
+                        <div style={{ display: "flex", gap: 4 }}>
+                            {tabs.map(([key, lbl]) => (
+                                <button key={key} onClick={() => setTab(key)} style={{
+                                    flex: 1, padding: "7px 0", fontSize: 8, letterSpacing: 1,
+                                    background: tab === key ? "#f59e0b" : "transparent",
+                                    color: tab === key ? "#000" : "#4b5563",
+                                    border: `1px solid ${tab === key ? "#f59e0b" : "#1f2937"}`,
+                                    fontFamily: "inherit", fontWeight: 900, cursor: "pointer",
+                                }}>{lbl}</button>
+                            ))}
+                        </div>
+                    </div>
+
+                    <div style={{ padding: "20px 16px" }}>
+                        {/* ABA SEMANA */}
+                        {tab === "semana" && (
+                            <>
+                                <div style={{ marginBottom: 18 }}>
+                                    <div style={{ color: "#4b5563", fontSize: 9, letterSpacing: 2, marginBottom: 5 }}>SEMANA / PERÍODO</div>
+                                    <input
+                                        placeholder="Ex: 28/04 – 02/05/2026"
+                                        value={w.label} onChange={e => upd("g", "label", e.target.value)}
+                                        style={{ background: "#0d0d0d", border: "1px solid #1f2937", color: "#e5e7eb", padding: "10px", fontSize: 14, fontFamily: "inherit", width: "100%", outline: "none" }}
+                                    />
+                                </div>
+
+                                {professionals.map(({ key, name, desc, color }) => {
+                                    const comm = commMap[key];
+                                    const res  = resMap[key];
+                                    const prd  = n(w[key].produtos);
+                                    const srv  = n(w[key].servicos);
+                                    return (
+                                        <Card key={key} accent={color}>
+                                            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 12 }}>
+                                                <span style={{ color, fontWeight: 900, fontSize: 13, letterSpacing: 1 }}>{name}</span>
+                                                <span style={{ color: "#374151", fontSize: 10 }}>{desc}</span>
+                                            </div>
+                                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+                                                <Field label="Bruto Serviços" value={w[key].servicos} onChange={v => upd(key, "servicos", v)} />
+                                                <Field label="Produtos (toalhas)" value={w[key].produtos} onChange={v => upd(key, "produtos", v)} />
+                                            </div>
+                                            <div style={{ background: "#0d0d0d", padding: "10px", borderTop: "1px solid #1a1a1a" }}>
+                                                {prd > 0 && (
+                                                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5 }}>
+                                                        <span style={{ color: "#374151", fontSize: 10 }}>{key === "otavio" ? "44%" : "38%"} × {fmt(srv)}</span>
+                                                        <span style={{ color: "#6b7280", fontSize: 12 }}>{fmt(srv * (key === "otavio" ? 0.44 : 0.38))}</span>
+                                                    </div>
+                                                )}
+                                                {prd > 0 && (
+                                                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 5 }}>
+                                                        <span style={{ color: "#374151", fontSize: 10 }}>− Produtos (toalhas)</span>
+                                                        <span style={{ color: "#ef4444", fontSize: 12 }}>− {fmt(prd)}</span>
+                                                    </div>
+                                                )}
+                                                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                                    <span style={{ color: "#4b5563", fontSize: 10 }}>Comissão líquida a pagar</span>
+                                                    <span style={{ color: comm < 0 ? "#ef4444" : color, fontSize: 15, fontWeight: 700 }}>{fmt(comm)}</span>
+                                                </div>
+                                                {res !== undefined && (
+                                                    <div style={{ display: "flex", justifyContent: "space-between", marginTop: 5 }}>
+                                                        <span style={{ color: "#4b5563", fontSize: 10 }}>Reserva conta 44%</span>
+                                                        <span style={{ color: "#f97316", fontSize: 12 }}>{fmt(res)}</span>
+                                                    </div>
+                                                )}
+                                                {key === "gabriel" && (
+                                                    <div style={{ display: "flex", justifyContent: "space-between", marginTop: 5 }}>
+                                                        <span style={{ color: "#4b5563", fontSize: 10 }}>Conta GABRIEL CARLOS (56%)</span>
+                                                        <span style={{ color: "#a78bfa", fontSize: 12 }}>{fmt(gabrielCarlos)}</span>
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </Card>
+                                    );
+                                })}
+
+                                <Card>
+                                    <CardTitle>Descontos / MEI / Vendas</CardTitle>
+                                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+                                        <Field label="MEI" value={w.mei} onChange={v => upd("g", "mei", v)} />
+                                        <Field label="DAS Atrasada" value={w.das} onChange={v => upd("g", "das", v)} />
+                                    </div>
+                                    <Field label="Venda de Produtos" value={w.vendaProdutos} onChange={v => upd("g", "vendaProdutos", v)} />
+                                </Card>
+
+                                <div style={{ background: "#0f0f0f", border: "1px solid #f59e0b22", padding: 14, marginBottom: 16 }}>
+                                    <CardTitle color="#f59e0b">◆ Destino por Conta</CardTitle>
+                                    <div style={{ color: "#374151", fontSize: 9, letterSpacing: 2, marginBottom: 8 }}>COMISSÕES A PAGAR</div>
+                                    <Row label="Otávio"  val={oComm}   color="#f59e0b" />
+                                    <Row label="Gabriel" val={gComm38} color="#10b981" />
+                                    <Row label="Richard" val={rComm38} color="#60a5fa" />
+                                    <div style={{ display: "flex", justifyContent: "space-between", paddingTop: 8, marginBottom: 14, borderTop: "1px solid #141414" }}>
+                                        <span style={{ color: "#6b7280", fontSize: 11 }}>TOTAL PAGAR</span>
+                                        <span style={{ color: "#fff", fontSize: 17, fontWeight: 900 }}>{fmt(oComm + gComm38 + rComm38)}</span>
+                                    </div>
+                                    <Divider />
+                                    <div style={{ color: "#374151", fontSize: 9, letterSpacing: 2, margin: "10px 0 8px" }}>CONTAS INTERNAS</div>
+                                    <Row label="IMPOSTOS" val={impostos} color="#ef4444" sub={`6% srv (${fmt(imp6)}) + MEI (${fmt(mei)}) + DAS (${fmt(das)})`} />
+                                    <Row label="TOALHAS" val={toalhasSemana} color="#8b5cf6" sub={`Ot: ${fmt(oPrd)} · Ga: ${fmt(gPrd)} · Ri: ${fmt(rPrd)}`} />
+                                    <Row label="VENDA DE PRODUTOS" val={vPrd} color="#06b6d4" />
+                                    <Row label="44 PORCENTO (reserva)" val={conta44Semana} color="#f97316" sub={`Gab: ${fmt(gRes6)} · Rich: ${fmt(rRes6)}`} />
+                                    <Row label="GABRIEL CARLOS (56%)" val={gabrielCarlos} color="#a78bfa" />
+                                </div>
+
+                                <button onClick={saveWeek} style={{
+                                    width: "100%", padding: 16,
+                                    background: saved ? "#064e3b" : "#f59e0b",
+                                    color: saved ? "#34d399" : "#000",
+                                    border: "none", fontSize: 11, letterSpacing: 3,
+                                    textTransform: "uppercase", fontFamily: "inherit",
+                                    fontWeight: 900, cursor: "pointer",
+                                }}>
+                                    {saved ? "✓ SALVO NO ACUMULADO MENSAL" : "→ SALVAR NO ACUMULADO MENSAL"}
+                                </button>
+                            </>
+                        )}
+
+                        {/* ABA MENSAL */}
+                        {tab === "mensal" && (
+                            <>
+                                <Card>
+                                    <CardTitle>Escada de Performance</CardTitle>
+                                    <ScaleBar gross={gGross} name="Gabriel" color="#10b981" />
+                                    <ScaleBar gross={rGross} name="Richard" color="#60a5fa" />
+                                </Card>
+
+                                <Card accent="#10b981">
+                                    <div style={{ color: "#10b981", fontWeight: 900, fontSize: 13, marginBottom: 12 }}>GABRIEL — FECHAMENTO</div>
+                                    <Row label="Bruto acumulado" val={gGross} />
+                                    <Row label="Já pago (38%)" val={gPaid} />
+                                    <Divider />
+                                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                        <span style={{ color: "#f59e0b", fontSize: 11 }}>Bônus performance a pagar</span>
+                                        <span style={{ color: "#f59e0b", fontSize: 18, fontWeight: 900 }}>{fmt(gBonus)}</span>
+                                    </div>
+                                    {gTopUp > 0 && (
+                                        <div style={{ marginTop: 10, padding: "9px 10px", background: "#1a0000", border: "1px solid #ef444433" }}>
+                                            <span style={{ color: "#ef4444", fontSize: 11 }}>⚠ Complemento mín. R$3.500: {fmt(gTopUp)}</span>
+                                        </div>
+                                    )}
+                                </Card>
+
+                                <Card accent="#60a5fa">
+                                    <div style={{ color: "#60a5fa", fontWeight: 900, fontSize: 13, marginBottom: 12 }}>RICHARD — FECHAMENTO</div>
+                                    <Row label="Bruto acumulado" val={rGross} />
+                                    <Row label="Já pago (38%)" val={monthly.richard.paidAccum} />
+                                    <Divider />
+                                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                        <span style={{ color: "#f59e0b", fontSize: 11 }}>Bônus performance a pagar</span>
+                                        <span style={{ color: "#f59e0b", fontSize: 18, fontWeight: 900 }}>{fmt(rBonus)}</span>
+                                    </div>
+                                </Card>
+
+                                <button onClick={resetMonth} style={{
+                                    width: "100%", padding: 13,
+                                    background: "transparent", color: "#ef4444",
+                                    border: "1px solid #ef444433", fontSize: 10, letterSpacing: 2,
+                                    textTransform: "uppercase", fontFamily: "inherit", cursor: "pointer",
+                                }}>
+                                    ✕ FECHAR MÊS
+                                </button>
+                            </>
+                        )}
+
+                        {/* ABA HISTÓRICO */}
+                        {tab === "historico" && (
+                            <>
+                                <div style={{ color: "#4b5563", fontSize: 9, letterSpacing: 3, marginBottom: 18 }}>
+                                    EVOLUÇÃO DA ESCADA — SEMANA A SEMANA
+                                </div>
+
+                                {(monthly.weeks ?? []).length === 0 ? (
+                                    <div style={{ color: "#2a2a2a", textAlign: "center", padding: "40px 20px", fontSize: 12 }}>
+                                        Nenhuma semana lançada ainda.
+                                    </div>
+                                ) : (
+                                    <>
+                                        <Card accent="#10b981">
+                                            <div style={{ color: "#10b981", fontWeight: 900, fontSize: 12, marginBottom: 14 }}>
+                                                GABRIEL — HISTÓRICO
+                                            </div>
+                                            {histGabriel.map((row, i) => (
+                                                <div key={i} style={{ marginBottom: 12, paddingBottom: 12, borderBottom: "1px solid #141414" }}>
+                                                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+                                                        <span style={{ color: "#e5e7eb", fontSize: 11, fontWeight: 700 }}>{row.label}</span>
+                                                        <TierBadge rate={row.tierLabel} />
+                                                    </div>
+                                                    <div style={{ fontSize: 10 }}>
+                                                        <div>Bruto semana: {fmt(row.srv)}</div>
+                                                        <div>Acum. mês: <span style={{ color: "#10b981", fontWeight: 700 }}>{fmt(row.accum)}</span></div>
+                                                        <div>Comissão paga: {fmt(row.comm)}</div>
+                                                        <div>Bônus proj.: <span style={{ color: "#f59e0b" }}>{fmt(row.bonus)}</span></div>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </Card>
+
+                                        <Card accent="#60a5fa">
+                                            <div style={{ color: "#60a5fa", fontWeight: 900, fontSize: 12, marginBottom: 14 }}>
+                                                RICHARD — HISTÓRICO
+                                            </div>
+                                            {histRichard.map((row, i) => (
+                                                <div key={i} style={{ marginBottom: 12, paddingBottom: 12, borderBottom: "1px solid #141414" }}>
+                                                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
+                                                        <span style={{ color: "#e5e7eb", fontSize: 11, fontWeight: 700 }}>{row.label}</span>
+                                                        <TierBadge rate={row.tierLabel} />
+                                                    </div>
+                                                    <div style={{ fontSize: 10 }}>
+                                                        <div>Bruto semana: {fmt(row.srv)}</div>
+                                                        <div>Acum. mês: <span style={{ color: "#60a5fa", fontWeight: 700 }}>{fmt(row.accum)}</span></div>
+                                                        <div>Comissão paga: {fmt(row.comm)}</div>
+                                                        <div>Bônus proj.: <span style={{ color: "#f59e0b" }}>{fmt(row.bonus)}</span></div>
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </Card>
+                                    </>
+                                )}
+
+                                <button onClick={exportXLSX} style={{
+                                    width: "100%", padding: 14, marginTop: 8,
+                                    background: "#0f0f0f", color: "#10b981",
+                                    border: "1px solid #10b98133", fontSize: 10, letterSpacing: 2,
+                                    textTransform: "uppercase", fontFamily: "inherit", cursor: "pointer",
+                                    fontWeight: 900,
+                                }}>
+                                    ↓ EXPORTAR PLANILHA
+                                </button>
+                            </>
+                        )}
+
+                        {/* ABA CONTAS */}
+                        {tab === "contas" && (
+                            <>
+                                <div style={{ color: "#4b5563", fontSize: 9, letterSpacing: 3, marginBottom: 18 }}>
+                                    ACUMULADO DO MÊS
+                                </div>
+
+                                <Card accent="#f97316">
+                                    <div style={{ color: "#f97316", fontSize: 9, letterSpacing: 2, marginBottom: 14 }}>
+                                        44 PORCENTO — RESERVA
+                                    </div>
+                                    <Row label="Gabriel (6%)" val={monthly.gabriel.reserveAccum} color="#f97316" />
+                                    <Row label="Richard (6%)"  val={monthly.richard.reserveAccum}  color="#f97316" />
+                                    <Divider />
+                                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                        <span style={{ color: "#6b7280", fontSize: 12 }}>TOTAL</span>
+                                        <span style={{ color: "#f97316", fontSize: 22, fontWeight: 900 }}>{fmt(conta44Acum)}</span>
+                                    </div>
+                                </Card>
+
+                                <Card accent="#8b5cf6">
+                                    <div style={{ color: "#8b5cf6", fontSize: 9, letterSpacing: 2, marginBottom: 14 }}>
+                                        TOALHAS
+                                    </div>
+                                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                        <span style={{ color: "#6b7280", fontSize: 12 }}>TOTAL</span>
+                                        <span style={{ color: "#8b5cf6", fontSize: 22, fontWeight: 900 }}>{fmt(toalhasAcum)}</span>
+                                    </div>
+                                </Card>
+
+                                <Card accent="#a78bfa">
+                                    <div style={{ color: "#a78bfa", fontSize: 9, letterSpacing: 2, marginBottom: 14 }}>
+                                        GABRIEL CARLOS
+                                    </div>
+                                    <div style={{ display: "flex", justifyContent: "space-between" }}>
+                                        <span style={{ color: "#6b7280", fontSize: 12 }}>TOTAL</span>
+                                        <span style={{ color: "#a78bfa", fontSize: 22, fontWeight: 900 }}>{fmt(carlosAcum)}</span>
+                                    </div>
+                                </Card>
+
+                                <button onClick={exportXLSX} style={{
+                                    width: "100%", padding: 14, marginTop: 4,
+                                    background: "#0f0f0f", color: "#10b981",
+                                    border: "1px solid #10b98133", fontSize: 10, letterSpacing: 2,
+                                    textTransform: "uppercase", fontFamily: "inherit", cursor: "pointer",
+                                    fontWeight: 900,
+                                }}>
+                                    ↓ EXPORTAR PLANILHA
+                                </button>
+                            </>
+                        )}
+                    </div>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<Barbearia />);
+    </script>
+</body>
+</html>
